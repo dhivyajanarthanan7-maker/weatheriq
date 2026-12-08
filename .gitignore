@@ -6,3 +6,13 @@ __pycache__/
 *.pyc
 .pytest_cache/
 models/
+
+backup_before_*/
+INTERVIEW_NOTES.md
+HANDOVER.md
+New folder/
+weatheriq/
+*.log
+docker_build_error.txt
+db_test.py
+.vscode/
