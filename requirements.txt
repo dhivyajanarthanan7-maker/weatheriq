@@ -1,0 +1,16 @@
+requests
+psycopg[binary]
+python-dotenv
+pandas
+numpy
+scikit-learn
+xgboost
+plotly
+streamlit
+pytest
+prefect==3.9.3
+fastapi
+uvicorn
+prometheus-client
+httpx
+pydantic>=2.0

@@ -1,0 +1,114 @@
+# WeatherIQ local stack.  Usage:  cp .env.example .env  (set DB_PASSWORD)  &&  docker compose up -d --build
+# Optional:  --profile monitoring (Prometheus)   --profile llm (Ollama in a container)
+x-app: &app
+  build: .
+  image: weatheriq:latest
+  env_file: .env                       # DB_PASSWORD etc. Never baked into the image (.dockerignore).
+  environment:
+    DB_HOST: db                        # overrides DB_HOST=localhost from .env inside containers
+    DB_PORT: "5432"
+    OLLAMA_URL: ${DOCKER_OLLAMA_URL:-http://host.docker.internal:11434}
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  depends_on:
+    db:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: ${DB_NAME:-weatheriq}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql          # PG18 image keeps its versioned data dir under this path
+      - ./sql:/docker-entrypoint-initdb.d:ro   # 001 baseline + 002 migration run once, on an empty volume
+    ports:
+      - "127.0.0.1:${DB_HOST_PORT:-5433}:5432"   # host port 5433 so a local PostgreSQL can keep 5432; containers use db:5432
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  app:
+    <<: *app
+    ports: ["127.0.0.1:8501:8501"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  api:
+    <<: *app
+    command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/live', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  prefect:
+    image: prefecthq/prefect:3.9.3-python3.11
+    command: ["prefect", "server", "start", "--host", "0.0.0.0"]
+    environment:
+      PREFECT_SERVER_API_HOST: 0.0.0.0
+    volumes:
+      - prefect:/root/.prefect
+    ports: ["127.0.0.1:4200:4200"]         # Prefect UI
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:4200/api/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  worker:                                   # registers the schedules and executes the flows
+    <<: *app
+    command: ["python", "-m", "flows.serve"]
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      PREFECT_API_URL: http://prefect:4200/api
+    volumes:
+      - models:/app/models
+    depends_on:
+      db:
+        condition: service_healthy
+      prefect:
+        condition: service_healthy
+    healthcheck:
+      # Verify the flows.serve process is alive AND the Prefect server API is reachable.
+      test: ["CMD", "python", "-c",
+             "import pathlib, urllib.request as u; assert any('flows.serve' in p.read_bytes().decode('utf-8','ignore') for p in pathlib.Path('/proc').glob('[0-9]*/cmdline')); u.urlopen('http://prefect:4200/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v3.5.0
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./docker/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["127.0.0.1:9090:9090"]
+    depends_on: [api]
+
+  ollama:
+    profiles: ["llm"]
+    image: ollama/ollama:latest
+    volumes: [ollama:/root/.ollama]
+    ports: ["127.0.0.1:11434:11434"]
+
+volumes:
+  pgdata:
+  prefect:
+  models:
+  ollama:

@@ -1,0 +1,15 @@
+groups:
+  - name: weatheriq
+    rules:
+      - alert: DatabaseDown
+        expr: weatheriq_database_up == 0
+        for: 2m
+      - alert: IngestionStale
+        expr: weatheriq_last_successful_ingestion_age_seconds > 129600   # 36h
+        for: 10m
+      - alert: ModelWorseThanBaseline
+        expr: weatheriq_model_mae >= weatheriq_model_baseline_mae
+        for: 10m
+      - alert: IntervalCoverageDrift
+        expr: abs(weatheriq_model_interval_coverage_80 - 0.8) > 0.15
+        for: 10m
